@@ -131,13 +131,14 @@ class Engine:
         self._override_temp: float | None = None
         self._force_fault = False
         self.powered = True                # master on/off
-        self._ticking = False              # guards nudge vs loop overlap
         self._manual_hold: dict[str, float] = {"aerator": 0.0, "feed_valve": 0.0}
         self.energy_wh: float = 0.0  # cumulative site electricity meter
 
         self._task: asyncio.Task[None] | None = None
         self._narrator: asyncio.Task[None] | None = None
         self._stop = asyncio.Event()
+        self._tick_lock = asyncio.Lock()   # serializes loop tick vs. nudge tick
+        self._last_tick_at: float | None = None  # monotonic clock for energy meter
         self._last_state: TankState = self._baseline_state()
 
     # ── lifecycle ───────────────────────────────────────────────────
@@ -272,16 +273,17 @@ class Engine:
 
     async def nudge(self) -> None:
         """Process one tick immediately so button presses feel instant —
-        injected faults / overrides publish without waiting on the loop interval."""
-        if not self.powered or self._ticking:
+        injected faults / overrides publish without waiting on the loop interval.
+
+        Shares ``_tick_lock`` with the main loop: if a loop tick is mid-flight
+        (it has ``await`` points), the nudge waits for it and then runs its own,
+        so the two never mutate engine state concurrently."""
+        if not self.powered:
             return
-        self._ticking = True
         try:
             await self._tick()
         except Exception:
             log.exception("nudge tick failed")
-        finally:
-            self._ticking = False
 
     async def set_power(self, on: bool) -> None:
         """Master on/off. Off ⇒ halt tracking + logs; On ⇒ resume immediately."""
@@ -309,6 +311,10 @@ class Engine:
             await asyncio.sleep(settings.telemetry_interval if self.powered else 1.0)
 
     async def _tick(self) -> None:
+        async with self._tick_lock:
+            await self._tick_locked()
+
+    async def _tick_locked(self) -> None:
         # 0. emergency aeration heals an injected DO crash: ramp the override
         # back up while the aerator is engaged, then hand control back to the
         # telemetry source once the tank is safe.
@@ -390,8 +396,19 @@ class Engine:
             voice_intent = arm_voice(plan.voice_prompt)
 
         # 8. assemble state (+ site energy meter — always counting while running)
+        # Integrate over *real* elapsed wall-clock time, not a fixed per-tick
+        # constant: nudges (button presses) fire extra ticks between loop
+        # intervals, so a constant-per-tick meter over-counts on every click.
+        now_mono = time.monotonic()
+        elapsed_s = (
+            now_mono - self._last_tick_at if self._last_tick_at is not None
+            else settings.telemetry_interval
+        )
+        # Guard against clock stalls / first tick: clamp to a sane window.
+        elapsed_s = max(0.0, min(elapsed_s, settings.telemetry_interval * 2))
+        self._last_tick_at = now_mono
         load_w = self._power_load_w()
-        self.energy_wh += load_w * (settings.telemetry_interval / 3600.0)
+        self.energy_wh += load_w * (elapsed_s / 3600.0)
         state = TankState(
             fsm_state=self.fsm.value,
             telemetry=ver.telemetry,

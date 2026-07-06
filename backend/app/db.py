@@ -7,8 +7,10 @@ small and stable. The engine is created lazily; tests can swap
 from __future__ import annotations
 
 from collections.abc import AsyncIterator
+from functools import lru_cache
 
 from sqlalchemy.ext.asyncio import (
+    AsyncEngine,
     AsyncSession,
     async_sessionmaker,
     create_async_engine,
@@ -22,17 +24,32 @@ class Base(DeclarativeBase):
     """Declarative base for all ORM models."""
 
 
-engine = create_async_engine(
-    settings.database_url,
-    echo=False,
-    pool_pre_ping=True,
-    pool_size=5,
-    max_overflow=5,
-)
+# The async engine binds a DB driver (asyncpg) the moment it's created. Build
+# it lazily so importing this package — e.g. to unit-test the engine loop or
+# the pure agents — doesn't require the driver or a live database. Nothing
+# touches the DB until something actually opens a session.
+@lru_cache(maxsize=1)
+def get_engine() -> AsyncEngine:
+    return create_async_engine(
+        settings.database_url,
+        echo=False,
+        pool_pre_ping=True,
+        pool_size=5,
+        max_overflow=5,
+    )
 
-SessionLocal = async_sessionmaker(
-    engine, expire_on_commit=False, class_=AsyncSession
-)
+
+@lru_cache(maxsize=1)
+def _sessionmaker() -> async_sessionmaker[AsyncSession]:
+    return async_sessionmaker(
+        get_engine(), expire_on_commit=False, class_=AsyncSession
+    )
+
+
+def SessionLocal() -> AsyncSession:
+    """Open a new async session. Call-compatible with the previous
+    ``async_sessionmaker`` binding: ``async with SessionLocal() as session``."""
+    return _sessionmaker()()
 
 
 async def get_session() -> AsyncIterator[AsyncSession]:
@@ -46,5 +63,5 @@ async def init_db() -> None:
     # Import so models register on Base.metadata before create.
     from . import models  # noqa: F401
 
-    async with engine.begin() as conn:
+    async with get_engine().begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
