@@ -22,6 +22,20 @@ NH3_THRESHOLD: float = 0.05  # mg/L un-ionized NH3 → CRITICAL_TOXICITY_ALERT
 HYPoxIA_DO_CRITICAL: float = 1.5  # mg/L — hypoxia time-to-mortality gate
 HYPoxIA_T_CRITICAL_S: float = 180.0  # seconds to mortality at/under DO gate
 
+# ── Demo calibration note (why the pH-spike demo trips) ──────────────
+# Toxic un-ionized NH3 = fraction(pH, T) * TAN. The demo raises pH; TAN comes
+# from context.estimate_tan (baseline TAN_BASE_MG_L plus recent feed load).
+#
+# At the cold-start baseline (TAN = TAN_BASE_MG_L = 0.20, T ≈ 28 °C) the toxic
+# fraction reaches the 0.05 threshold at roughly pH 8.67 — so a pH 8.7 spike
+# clears it by only ~6 %. That margin is thin *only* at boot: once the
+# auto-feeder has run for a few seconds TAN climbs well above baseline (a reset
+# clears NH3 history but not feed history), and any pH ≥ 8.6 trips comfortably.
+# The demo injects DEMO_PH_SPIKE (below), chosen to trip with margin even at a
+# cold start. If you retune NH3_THRESHOLD or TAN_BASE_MG_L, re-check that
+# fraction(DEMO_PH_SPIKE, T) * TAN_BASE_MG_L still exceeds NH3_THRESHOLD.
+DEMO_PH_SPIKE: float = 8.9  # ~25% over threshold at cold-start baseline TAN
+
 
 def pka_ammonia(temp_c: float) -> float:
     """Ammonia acid-dissociation constant pKa as a function of temperature.

@@ -526,9 +526,11 @@ class Engine:
     # ── narrator: auto 3-minute demo ────────────────────────────────
     async def _narrator_script(self) -> None:
         """Auto-run the spec's 3-state demo on a timer for a reliable live show."""
+        from .causal.math_models import DEMO_PH_SPIKE
+
         steps = [
             (1.0, lambda: self.reset()),
-            (6.0, lambda: self.inject(ChaosCommand(ph=8.7))),               # §3.1/3.3 toxicity
+            (6.0, lambda: self.inject(ChaosCommand(ph=DEMO_PH_SPIKE))),     # §3.1/3.3 toxicity
             (22.0, lambda: self.reset()),
             (4.0, lambda: self.inject(ChaosCommand(do=1.2))),               # §3.2 hypoxia (+vision stress)
             (22.0, lambda: self.reset()),

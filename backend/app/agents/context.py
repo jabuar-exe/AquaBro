@@ -17,6 +17,12 @@ from ..schemas import AmbientContext
 # Coefficients are demo-calibrated; in production these come from a biofilter
 # capacity curve. The absolute number matters less than the *direction*: more
 # feed ⇒ more ammonia.
+#
+# NOTE: TAN_BASE_MG_L is coupled to the toxicity trip. Un-ionized NH3 =
+# fraction(pH, T) * TAN, so the resting baseline sets how much pH headroom the
+# demo has before crossing math_models.NH3_THRESHOLD. See the calibration note
+# in math_models.py before changing this — lowering it makes the cold-start
+# pH-spike demo marginal.
 TAN_BASE_MG_L = 0.20
 TAN_PER_GRAM_FEED = 0.020  # mg/L TAN per recent gram dispensed
 

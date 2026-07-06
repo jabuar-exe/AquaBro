@@ -1,6 +1,8 @@
 from datetime import datetime, timedelta
 
+from app.agents.context import TAN_BASE_MG_L
 from app.causal.math_models import (
+    DEMO_PH_SPIKE,
     NH3_THRESHOLD,
     assess_toxicity,
     pka_ammonia,
@@ -42,6 +44,17 @@ def test_toxicity_slope_detects_climb():
     assert abs(toxicity_slope(flat)) < 1e-9
 
     assert toxicity_slope([]) == 0.0
+
+
+def test_demo_ph_spike_trips_toxicity_at_cold_start_baseline():
+    """Calibration guard: the demo pH spike must cross the toxicity threshold
+    even at the cold-start TAN baseline (no feed history), with real margin.
+    If a future retune of NH3_THRESHOLD / TAN_BASE_MG_L / DEMO_PH_SPIKE breaks
+    this, the demo would fail to trip on a fresh boot — fail loudly here first."""
+    at_baseline = assess_toxicity(tan=TAN_BASE_MG_L, ph=DEMO_PH_SPIKE, temp_c=28.4)
+    assert at_baseline.toxic
+    # Comfortable margin, not a knife-edge: >= 20% over the threshold.
+    assert at_baseline.nh3_mg_l >= NH3_THRESHOLD * 1.2
 
 
 def test_reduced_feed_rate_halves():

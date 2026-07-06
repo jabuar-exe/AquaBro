@@ -21,7 +21,7 @@ export default function DemoBar({ powered, onPower, onSpike, onReset }: Props) {
       <span className="sep" />
 
       <span className="lbl">Inject fault</span>
-      <button className="btn feed sm" disabled={!powered} onClick={() => onSpike({ ph: 8.7 })}>pH spike</button>
+      <button className="btn feed sm" disabled={!powered} onClick={() => onSpike({ ph: 8.9 })}>pH spike</button>
       <button className="btn danger sm" disabled={!powered} onClick={() => onSpike({ do: 1.2 })}>O₂ crash</button>
       <button className="btn ghost sm" disabled={!powered} onClick={onReset}>Reset</button>
 
