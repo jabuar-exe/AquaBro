@@ -2,6 +2,16 @@ import type { TankState } from "./types";
 
 const BASE = "/api";
 
+// Shared secret for the control-plane routes (hardware/power/voice). Injected
+// at build time via VITE_CONTROL_KEY; absent in open/demo mode. When present
+// it's attached as X-AquaBro-Key on the guarded POSTs.
+const CONTROL_KEY = import.meta.env.VITE_CONTROL_KEY as string | undefined;
+
+/** Headers for control-plane POSTs: JSON + the control key when configured. */
+function controlHeaders(base: Record<string, string> = {}): Record<string, string> {
+  return CONTROL_KEY ? { ...base, "X-AquaBro-Key": CONTROL_KEY } : base;
+}
+
 async function json<T>(res: Response): Promise<T> {
   if (!res.ok) throw new Error(`${res.status} ${res.statusText}`);
   return res.json() as Promise<T>;
@@ -39,7 +49,7 @@ export const resetAll = () =>
 export const setPower = (on: boolean) =>
   fetch(`${BASE}/system/power`, {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
+    headers: controlHeaders({ "Content-Type": "application/json" }),
     body: JSON.stringify({ on }),
   }).then(json<TankState>);
 
@@ -59,7 +69,7 @@ export async function hardwareOverride(
 ) {
   return fetch(`${BASE}/hardware/override`, {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
+    headers: controlHeaders({ "Content-Type": "application/json" }),
     body: JSON.stringify({ device, action, rate_pct, reason }),
   }).then(json);
 }
@@ -67,6 +77,7 @@ export async function hardwareOverride(
 export const voiceResolve = (action: string) =>
   fetch(`${BASE}/voice/resolve?action=${encodeURIComponent(action)}`, {
     method: "POST",
+    headers: controlHeaders(),
   }).then((r) => r.json());
 
 /** Best-effort SFX (ElevenLabs-generated assets per spec §6.3). No-ops if absent. */

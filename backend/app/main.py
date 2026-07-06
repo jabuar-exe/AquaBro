@@ -10,7 +10,7 @@ import asyncio
 import logging
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI, HTTPException, Request
+from fastapi import Depends, FastAPI, Header, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
@@ -69,6 +69,14 @@ async def lifespan(app: FastAPI):
     else:
         log.info("telegram agent off")
 
+    if settings.control_auth_enabled:
+        log.info("control-plane auth ENABLED (X-AquaBro-Key required)")
+    else:
+        log.warning(
+            "control-plane auth DISABLED — hardware/power routes are OPEN. "
+            "Set CONTROL_API_SECRET before any networked/physical deployment."
+        )
+
     log.info("AquaBro up → http://localhost:%d  (docs /docs)", settings.app_port)
     try:
         yield
@@ -100,6 +108,18 @@ app.add_middleware(
 
 def _engine(request: Request) -> Engine:
     return request.app.state.engine
+
+
+async def require_control_auth(
+    x_aquabro_key: str | None = Header(default=None),
+) -> None:
+    """Guard for routes that drive physical hardware or master power.
+
+    When ``control_api_secret`` is unset the check is a no-op (demo/open mode).
+    When set, callers must present a matching ``X-AquaBro-Key`` header;
+    comparison is constant-time to avoid leaking the secret via timing."""
+    if not settings.control_key_ok(x_aquabro_key):
+        raise HTTPException(status_code=401, detail="invalid or missing control key")
 
 
 # ── health + state ──────────────────────────────────────────────────
@@ -193,7 +213,7 @@ class PowerCommand(BaseModel):
     on: bool
 
 
-@app.post("/api/system/power")
+@app.post("/api/system/power", dependencies=[Depends(require_control_auth)])
 async def system_power(cmd: PowerCommand, request: Request) -> dict:
     await _engine(request).set_power(cmd.on)
     return _engine(request).snapshot().model_dump(mode="json")
@@ -207,7 +227,7 @@ class HardwareOverride(BaseModel):
     reason: str | None = None
 
 
-@app.post("/api/hardware/override")
+@app.post("/api/hardware/override", dependencies=[Depends(require_control_auth)])
 async def hardware_override(cmd: HardwareOverride, request: Request) -> dict:
     """Physical-world interface — also the webhook the voice agent's tool calls."""
     engine = _engine(request)
@@ -221,7 +241,7 @@ async def hardware_override(cmd: HardwareOverride, request: Request) -> dict:
     return hw.model_dump(mode="json")
 
 
-@app.post("/api/voice/resolve")
+@app.post("/api/voice/resolve", dependencies=[Depends(require_control_auth)])
 async def voice_resolve(action: str, request: Request) -> dict:
     """Operator's spoken resolution of a voice escalation.
 

@@ -6,6 +6,7 @@ demo even before keys are provisioned.
 """
 from __future__ import annotations
 
+import secrets
 from functools import lru_cache
 from pathlib import Path
 
@@ -29,6 +30,14 @@ class Settings(BaseSettings):
     app_port: int = 8000
     log_level: str = "INFO"
     public_base_url: str = "http://localhost:8000"
+
+    # ── Control-plane auth ──────────────────────────────────────────
+    # Shared secret guarding the routes that drive physical hardware
+    # (aerator/feed valve) and master power. Empty ⇒ OPEN (demo default):
+    # the app still runs keyless, but a warning is logged at startup. Set a
+    # value in any real/networked deployment — callers must then send it in
+    # the ``X-AquaBro-Key`` header.
+    control_api_secret: str = ""
 
     # ── Postgres ────────────────────────────────────────────────────
     database_url: str = (
@@ -91,6 +100,21 @@ class Settings(BaseSettings):
     @property
     def telegram_agent_ready(self) -> bool:
         return self.telegram_agent_enabled and self.telegram_configured
+
+    @property
+    def control_auth_enabled(self) -> bool:
+        return bool(self.control_api_secret)
+
+    def control_key_ok(self, provided: str | None) -> bool:
+        """Whether a request may drive the control plane.
+
+        Open mode (no secret set) always passes. Otherwise the provided key
+        must match, compared in constant time to avoid a timing side channel."""
+        if not self.control_auth_enabled:
+            return True
+        if provided is None:
+            return False
+        return secrets.compare_digest(provided, self.control_api_secret)
 
     @property
     def clips_path(self) -> Path:
