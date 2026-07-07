@@ -72,3 +72,35 @@ class AgentEvent(Base):
     message: Mapped[str] = mapped_column(String)
     # Structured detail (JSON-encoded) for the payload/intent.
     detail: Mapped[str | None] = mapped_column(String, nullable=True)
+
+
+class FusionShadowLog(Base):
+    """Shadow-mode capture for the Kalman fusion prototype.
+
+    One row per tick recording BOTH the live heuristic verdict and the shadow
+    filter's verdict + confidence, without either affecting control. This is
+    the drift × confidence × verdict dataset the data-architecture doc calls
+    the moat — start capturing it now, before the time-series migration.
+    Purely additive: no existing table or control path changes.
+    """
+
+    __tablename__ = "fusion_shadow_logs"
+
+    id: Mapped[uuid.UUID] = _pk()
+    timestamp: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), index=True
+    )
+    tank_id: Mapped[str] = mapped_column(String(32), default="TANK-01", index=True)
+    raw_do: Mapped[float] = mapped_column(Float)          # unverified probe DO
+    # Heuristic (live) path — the values that actually drove control this tick.
+    heuristic_do: Mapped[float] = mapped_column(Float)    # verified DO used downstream
+    heuristic_fault: Mapped[bool] = mapped_column(Boolean, default=False)
+    heuristic_hypoxia: Mapped[bool] = mapped_column(Boolean, default=False)
+    # Shadow filter path — logged only, never actuated.
+    fusion_do: Mapped[float] = mapped_column(Float)       # filter estimate
+    fusion_conf: Mapped[float] = mapped_column(Float)     # 0..1 confidence
+    fusion_nis: Mapped[float] = mapped_column(Float)      # normalized innovation²
+    fusion_fault: Mapped[bool] = mapped_column(Boolean, default=False)
+    fusion_hypoxia: Mapped[bool] = mapped_column(Boolean, default=False)
+    # True when the two paths reached the same fault+hypoxia verdict this tick.
+    agree: Mapped[bool] = mapped_column(Boolean, default=True, index=True)

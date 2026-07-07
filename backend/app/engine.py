@@ -19,10 +19,11 @@ from collections import deque
 from datetime import datetime, timedelta, timezone
 
 from .agents import action, causal, context, telemetry
+from .agents.fusion import SensorFuser
 from .causal.fsm import FSMState, Signals, transition
 from .config import settings
 from .integrations import OpenWeatherClient, TelegramClient, arm_voice
-from .models import AgentEvent, AutoFeedLog, TelemetryLog
+from .models import AgentEvent, AutoFeedLog, FusionShadowLog, TelemetryLog
 from .schemas import (
     AmbientContext,
     ChaosCommand,
@@ -37,6 +38,9 @@ from .sse import SSEBus
 from .vision.broadcaster import VisionRuntime
 
 log = logging.getLogger("aquabro.engine")
+# Dedicated sink for shadow-mode fusion comparisons — route/redirect this
+# logger to a file or collector to accumulate the moat dataset offline.
+shadow_log = logging.getLogger("aquabro.fusion.shadow")
 
 # Emergency aeration physically oxygenates the tank. While the aerator is
 # engaged on an injected DO crash, the override ramps back up each tick so the
@@ -121,6 +125,8 @@ class Engine:
         self.fsm = FSMState.NORMAL
         self.prev_fsm = FSMState.NORMAL
         self.prev_sensor_fault = False
+        # Shadow-mode fuser: runs alongside the heuristic for logging only.
+        self.fuser = SensorFuser()
         self.hardware = HardwareState()
         self.nh3_history: deque[tuple[datetime, float]] = deque(maxlen=30)
         self._feed_events: deque[tuple[float, float]] = deque()  # (monotonic, grams)
@@ -238,6 +244,9 @@ class Engine:
         self.nh3_history.clear()
         self.vision.set_stress(False)
         self._manual_hold = {"aerator": 0.0, "feed_valve": 0.0}
+        # Fresh baseline for the shadow filter too, so a demo reset's DO jump
+        # isn't logged as a fault.
+        self.fuser = SensorFuser()
         log.info("global reset")
 
     def set_manual(self, device: str, seconds: float = 30.0) -> None:
@@ -344,6 +353,14 @@ class Engine:
         sensor_fault = ver.sensor_fault or self._force_fault
         self._prev_telemetry = ver.telemetry
 
+        # 2b. shadow fusion — run the Kalman prototype on the SAME raw input and
+        # record its verdict next to the heuristic's. Read-only: nothing below
+        # consumes `shadow`; control is unchanged.
+        shadow = (
+            self._run_shadow_fusion(raw, vision, sensor_fault, ver.hypoxia_confirmed)
+            if settings.fusion_shadow_enabled else None
+        )
+
         # 3. context (ambient + organic load)
         ambient = await self.weather.get_ambient()
         self._tick_feed()
@@ -427,7 +444,7 @@ class Engine:
 
         # 9. persist (best-effort)
         notes = ver.notes + ctx.notes + res.notes + plan.notes + fsm_notes
-        await self._persist(ver.telemetry, plan, notes)
+        await self._persist(ver.telemetry, plan, notes, shadow)
 
         # 9b. edge-triggered narrative (human, plain English — no jargon)
         await self._emit_transitions(
@@ -475,7 +492,41 @@ class Engine:
             load += 60.0
         return load
 
-    async def _persist(self, tel: Telemetry, plan, notes: list[str]) -> None:
+    def _run_shadow_fusion(
+        self, raw: Telemetry, vision, heuristic_fault: bool, heuristic_hypoxia: bool,
+    ) -> dict:
+        """Run the shadow fuser and build the comparison record. Pure/local —
+        mutates only the fuser's own state, never engine control state."""
+        fr = self.fuser.fuse(raw, vision)
+        agree = (
+            bool(fr.sensor_fault) == bool(heuristic_fault)
+            and bool(fr.hypoxia_confirmed) == bool(heuristic_hypoxia)
+        )
+        row = {
+            "tank_id": raw.tank_id,
+            "raw_do": raw.do_level,
+            "heuristic_do": self._prev_telemetry.do_level if self._prev_telemetry else raw.do_level,
+            "heuristic_fault": bool(heuristic_fault),
+            "heuristic_hypoxia": bool(heuristic_hypoxia),
+            "fusion_do": fr.do_estimate,
+            "fusion_conf": fr.do_confidence,
+            "fusion_nis": fr.do_nis,
+            "fusion_fault": bool(fr.sensor_fault),
+            "fusion_hypoxia": bool(fr.hypoxia_confirmed),
+            "agree": agree,
+        }
+        # Disagreements are the interesting rows — surface them louder.
+        (shadow_log.info if agree else shadow_log.warning)(
+            "shadow rawDO=%.2f | heur fault=%d hyp=%d | fuse est=%.2f conf=%.2f "
+            "nis=%.1f fault=%d hyp=%d | agree=%d",
+            raw.do_level, row["heuristic_fault"], row["heuristic_hypoxia"],
+            fr.do_estimate, fr.do_confidence, fr.do_nis,
+            row["fusion_fault"], row["fusion_hypoxia"], agree,
+        )
+        return row
+
+    async def _persist(self, tel: Telemetry, plan, notes: list[str],
+                       shadow: dict | None = None) -> None:
         try:
             async with self.session_factory() as session:
                 session.add(TelemetryLog(
@@ -495,6 +546,8 @@ class Engine:
                             agent = name
                             break
                     session.add(AgentEvent(agent=agent, message=n))
+                if shadow is not None:
+                    session.add(FusionShadowLog(**shadow))
                 await session.commit()
         except Exception:
             log.debug("persist skipped (db unavailable)", exc_info=True)

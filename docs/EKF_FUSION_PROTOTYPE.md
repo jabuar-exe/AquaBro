@@ -1,12 +1,16 @@
 # Kalman Fusion Prototype — Review Notes
 
-Status: **prototype on branch `research/ekf-fusion`. Not integrated.** The
-engine still uses `telemetry.verify`. This doc is for reviewing the filter
-against the current heuristic before any integration decision (which, per the
-rulebook, is a high-scrutiny fusion-logic change needing sign-off).
+Status: **prototype + shadow mode, on branch `research/ekf-fusion`.** The engine
+still makes every control decision with `telemetry.verify` — the filter runs
+alongside it for **logging only** (shadow mode, wired). No control behaviour has
+changed. Replacing the heuristic remains a high-scrutiny fusion change needing
+sign-off (rulebook).
 
-- Code: `backend/app/agents/fusion.py` (pure Python, no new deps)
-- Tests: `backend/tests/test_fusion.py`
+- Filter: `backend/app/agents/fusion.py` (pure Python, no new deps)
+- Shadow wiring: `engine._run_shadow_fusion` (read-only), logged to the
+  `aquabro.fusion.shadow` logger + a best-effort `fusion_shadow_logs` row
+- Toggle: `FUSION_SHADOW_ENABLED` (default on)
+- Tests: `backend/tests/test_fusion.py`, `backend/tests/test_fusion_shadow.py`
 - Head-to-head harness: `python -m tools.compare_fusion` (from `backend/`)
 
 ## What it is (and isn't)
@@ -61,16 +65,20 @@ smoothly that innovations stay small. Detecting a fouling probe needs a
 this prototype doesn't have yet. That, plus the GPR bias model, is the bridge
 from this linear prototype to the reference EKF.
 
-## Integration decision (open)
+## Integration decision
 
 Options, in increasing scope:
-1. **Shadow mode** — run the fuser alongside `telemetry.verify`, log both +
-   the confidence, change no behaviour. Lowest risk; starts the lineage dataset.
-2. **Confidence-only** — keep the heuristic's decisions, surface the filter's
-   confidence in the UI/state. Additive schema change.
+1. **Shadow mode — DONE (this branch).** The fuser runs alongside
+   `telemetry.verify` every tick; both verdicts + confidence are logged to
+   `aquabro.fusion.shadow` and persisted best-effort to `fusion_shadow_logs`.
+   Reversible via `FUSION_SHADOW_ENABLED`. Changes no control behaviour; starts
+   the lineage dataset. Disagreement rows are logged at WARNING to stand out.
+2. **Confidence-only** — keep the heuristic's decisions, but surface the
+   filter's confidence in the UI/state. Additive schema change. *Needs sign-off.*
 3. **Replace** — the fuser drives the sensor-fault / hypoxia decision. Highest
-   scrutiny; needs the drift detector and real-probe calibration first.
+   scrutiny; do the drift detector and real-probe calibration first.
+   *Needs sign-off.*
 
-Recommendation: **start at #1 (shadow mode)** — it's reversible, changes no
-control behaviour, and begins capturing the drift × confidence data the moat
-needs. Await sign-off before #2/#3.
+After shadow mode has run against real (or realistic) data for a while, review
+the `fusion_shadow_logs` — especially `agree = false` rows — to decide whether
+#2/#3 are justified. Don't promote on synthetic-demo data alone.

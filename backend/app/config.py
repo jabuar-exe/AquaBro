@@ -78,6 +78,12 @@ class Settings(BaseSettings):
     vision_fps: int = 15
     telemetry_interval: float = 2.0
 
+    # ── Fusion shadow mode ──────────────────────────────────────────
+    # Run the Kalman fusion prototype alongside the live heuristic each tick and
+    # log both verdicts (no control impact). Captures the drift × confidence
+    # dataset for review/lineage. Set false to disable entirely.
+    fusion_shadow_enabled: bool = True
+
     # ── Convenience flags ───────────────────────────────────────────
     @property
     def telegram_configured(self) -> bool:
